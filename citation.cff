@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this dataset, please cite it as below."
+authors:
+  - family-names: Stevenson
+    given-names: Shane
+  - family-names: Perez Cuarenta
+    given-names: Jesus
+title: "Standard Error Estimation from Meteorological Sensors"
+version: 1.0.0
+date-released: 2025-09-23
