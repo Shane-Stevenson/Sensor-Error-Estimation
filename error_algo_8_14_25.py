@@ -3,22 +3,19 @@ import math
 import csv
 import os
 
-import time
-
 import matplotlib.pyplot as plt
 from matplotlib.font_manager import FontProperties
 import scienceplots
-plt.style.use(['science', "no-latex"])
-
-plt.rcParams['font.family'] = 'sans-serif'
-plt.rcParams['font.sans-serif'] = ['Arial']
-
-import matplotlib.dates as mdates
 import pandas as pd
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 from tqdm import tqdm
+
+plt.style.use(['science', "no-latex"])
+
+plt.rcParams['font.family'] = 'sans-serif'
+plt.rcParams['font.sans-serif'] = ['Arial']
 
 measurement_to_plot_str = {
     'air_temp'  : 'Air Temperature',
@@ -75,7 +72,7 @@ class ErrorCalc():
         self.data_file_dataframe = pd.read_csv(self.data_file)
         self.frequency = freq
         if metoc_csv_header_flag:
-            self.data_file_dataframe['time'] = pd.to_datetime(self.data_file_dataframe['time_str_utc']).astype(int) // 10**9
+            self.data_file_dataframe['time'] = pd.to_datetime(self.data_file_dataframe['time_str_utc']).astype(int)
             self.data_file_dataframe = self.data_file_dataframe.drop(columns=['time_str_utc'])
 
             rename_mapping = {
@@ -89,13 +86,13 @@ class ErrorCalc():
 
         self.center_date = center_date
         if window % 2  == 0:
-            raise KeyError('Window must be odd')
+            raise ValueError('Window must be odd')
         self.window = window
         self.climatology_window = climatology_window
         self.node_list = node_list
         self.metoc_csv_header_flag = metoc_csv_header_flag
 
-    def get_n_day_average(self, measurement):
+    def get_n_day_average(self, measurement: str) -> pd.DataFrame:
         """
         Calculates the average value of a given measurement over a specified window (self.window) centered around 
         the current center date.
@@ -110,7 +107,7 @@ class ErrorCalc():
                            self.center_date + datetime.timedelta(hours=(self.window / 2) * 24), freq=self.frequency, tz='utc')
         return self.generate_n_day_dataframe(dr, measurement).mean(axis=None, skipna=True)
 
-    def generate_n_day_dataframe(self, date_range_param, measurement):
+    def generate_n_day_dataframe(self, date_range_param: list, measurement: str) -> pd.DataFrame:
         """
         Transforms the initial dataFrame into a dataFrame containing timeseries data for a specific measurement within a given date range.
         
@@ -128,16 +125,10 @@ class ErrorCalc():
         # Remove entries we will not use
         df = df[(df['time'].isin(date_range))]
         df = df[((df['measurement'] == measurement))]
-        if measurement == 'sea_temp':
-            self.node_list = ["node_01",
-                              "node_02",
-                              "node_03",
-                              "node_04",
-                              "node_05"]
         df = df[(df['source'].isin(self.node_list))]
         df = df.groupby('time').head(len(self.node_list)).reset_index(drop=True)
 
-        #Create an index to each unique row
+        # Create an index to each unique row
         all_combinations = pd.MultiIndex.from_product([self.node_list, date_range], names=["source", "time"])
         # Set the index of the original DataFrame
         df.set_index(["source", "time"], inplace=True)
@@ -151,7 +142,7 @@ class ErrorCalc():
 
         return organized_df
 
-    def generate_node_avg_dataframe(self, measurement):
+    def generate_node_avg_dataframe(self, measurement: str) -> pd.DataFrame:
         """
         Generate a DataFrame containing the average of the given measurement for each window within 
         self.climatology_window.
@@ -182,14 +173,15 @@ class ErrorCalc():
                 df.loc[i] = row
 
         to_drop = []
+        drop_threshold = .33
         for i in df:
-            if df[i].isnull().sum() >= df.shape[0] * .33:
+            if df[i].isnull().sum() >= df.shape[0] * drop_threshold:
                 to_drop.append(i)
 
         df.drop(columns=to_drop, inplace=True)
         return df
 
-    def generate_anom_df(self, df):
+    def generate_anom_df(self, df: pd.DataFrame) -> pd.DataFrame:
         """
         Generates an anomaly dataframe using the mean across axis 0 (columns)
 
@@ -203,7 +195,7 @@ class ErrorCalc():
         anom_df -= df.mean(axis=0, skipna=True)
         return anom_df
 
-    def calculate_sigma_s_sq(self, df):
+    def calculate_sigma_s_sq(self, df: pd.DataFrame) -> pd.DataFrame:
         """
         Calculates sigma squared as described in Shen's paper
 
@@ -219,10 +211,27 @@ class ErrorCalc():
                                                  self.center_date + datetime.timedelta(days=self.window * 2),
                                                  freq=f'{self.window}D', tz='utc')].mean(axis=0, skipna=True).mean()
 
-    def sample_mean(self, df, n, date):
-        return df.loc[date].sample(n, replace=False).mean(skipna=True)
+    def sample_mean(self, df: pd.DataFrame, n: int, date: datetime.datetime) -> float:
+        """
+        Compute the mean of a random sample of size `n` from the row at `date`.
 
-    def calculate_E_hat_sub_n(self, df, n, m):
+        The row `df.loc[date]` is expected to contain values across nodes/sources for a
+        single timestamp. This method samples `n` of those values (without replacement)
+        and returns their mean, skipping NaNs.
+
+        Args:
+            df: DataFrame indexed by datetime (or compatible) where each row contains
+                node/source values for a given timestamp.
+            n: Number of values to sample from the row at `date` (must be <= count of
+                available non-NaN entries if you want sampling to succeed).
+            date: Timestamp selecting the row to sample from.
+
+        Returns:
+            The mean of the sampled values as a float.
+        """
+        return float(df.loc[date].sample(n, replace=False).mean(skipna=True))
+
+    def calculate_E_hat_sub_n(self, df: pd.DataFrame, n: int, m: int) -> float:
         """
         Calculates E_n as described in Shen's paper
 
@@ -247,7 +256,7 @@ class ErrorCalc():
             results.append(np.nansum(sample_means_sub_pop_mean))
         return np.array(results).mean()
 
-    def calculate_alpha(self, anomaly_dataframe, sig_sq):
+    def calculate_alpha(self, anomaly_dataframe: pd.DataFrame, sig_sq: float) -> float:
         """
         Calculates the correlation coeffecient needed to calculate error variance as described in Shen's paper
 
@@ -270,7 +279,7 @@ class ErrorCalc():
         alpha = np.corrcoef(x, y)[0][1] ** 2
         return alpha
     
-    def chart_ci(self, date_range, measurement):
+    def chart_ci(self, date_range: list, measurement: str) -> None:
         """
         Charts the 95% confidence interval for the node data of the given measurement centered around each date 
         in the given date range.
@@ -299,8 +308,9 @@ class ErrorCalc():
             avgs.append(avg)
             if len(anom_df.columns) == 0:
                 raise KeyError('Anomaly dataframe has zero columns')
-            ci_upper.append(avg + math.sqrt(alpha * (sig_sq / len(anom_df.columns))) * 1.96)
-            ci_lower.append(avg - math.sqrt(alpha * (sig_sq / len(anom_df.columns))) * 1.96)
+            z_score_95 = 1.96
+            ci_upper.append(avg + math.sqrt(alpha * (sig_sq / len(anom_df.columns))) * z_score_95)
+            ci_lower.append(avg - math.sqrt(alpha * (sig_sq / len(anom_df.columns))) * z_score_95)
             print('----------')
             print(i)
             print('sig_sq: ', sig_sq)
@@ -344,31 +354,13 @@ class ErrorCalc():
             ))
         fig.show()
 
-    def chart_measurements(self, date_range, measurement):
-        df = self.generate_n_day_dataframe(date_range, measurement)
-        nan_percentages = df.isna().mean() * 100
-        for col, pct in nan_percentages.items():
-            print(f"{col}: {pct:.2f}% NaN")
-        fig = go.Figure()
-
-        for col in df.columns:
-            fig.add_trace(go.Scatter(
-                x=pd.to_datetime(df.index, unit='s'),
-                y=df[col],
-                mode='lines',
-                name=col
-            ))
-
-        fig.update_layout(
-            title="Time Series of Nodes",
-            xaxis_title="Time",
-            yaxis_title="Value",
-            hovermode="x unified"
-        )
-
-        fig.show()
-
-    def chart_SE(self, date_range, measurement, sigma_flag=False, outliers=[]):
+    def chart_SE(
+        self,
+        date_range: list,
+        measurement: str,
+        sigma_flag: bool = False,
+        outliers: list = [],
+    ) -> None:
         """
         Charts the standard error for the node data of the given measurement centered around each date 
         in the given date range.
@@ -522,7 +514,13 @@ class ErrorCalc():
                         name='RANSAC Regression Outliers'))
         fig.show()
 
-    def chart_SE_matplotlib(self, date_range, measurement, sigma_flag=False, outliers=[]):
+    def chart_SE_matplotlib(
+        self,
+        date_range: list,
+        measurement: str,
+        sigma_flag: bool = False,
+        outliers: list = [],
+    ) -> None:
         """
         Charts the standard error for the node data of the given measurement centered around each date 
         in the given date range.
@@ -687,11 +685,6 @@ if __name__ == '__main__':
     w = 1
     b = 15
     days = 120
-    # node_list = ["node_01",
-    #              "node_02",
-    #              "node_03",
-    #              "node_04",
-    #              "node_05"]
     node_list = ["node_01_01",
                  "node_01_02",
                  "node_02_01",
@@ -707,13 +700,5 @@ if __name__ == '__main__':
     C = ErrorCalc(window=w, climatology_window=b, center_date=center_date, 
                 node_list=node_list, data_file='/Users/shanestevenson/NREIP/ORFAD/params/sensor_data_big.csv',
                 metoc_csv_header_flag=False, freq='15min')
-    # C.chart_SE_matplotlib(date_range, measurement, outliers=[])
-    C.chart_SE_matplotlib(date_range, measurement, outliers=['/Users/shanestevenson/NREIP/ORFAD/params/outliers_air_temp_xnode_01_01_ynode_01_02.csv',
-                                                             '/Users/shanestevenson/NREIP/ORFAD/params/outliers_air_temp_xnode_01_01_ynode_02_01.csv',
-                                                             '/Users/shanestevenson/NREIP/ORFAD/params/outliers_air_temp_xnode_01_01_ynode_03_01.csv',
-                                                             '/Users/shanestevenson/NREIP/ORFAD/params/outliers_air_temp_xnode_01_01_ynode_05_01.csv',
-                                                             '/Users/shanestevenson/NREIP/ORFAD/params/outliers_air_temp_xnode_01_02_ynode_05_02 1.csv',
-                                                             '/Users/shanestevenson/NREIP/ORFAD/params/outliers_air_temp_xnode_05_01_ynode_05_02.csv'])
-    
-    # C.chart_SE_matplotlib(date_range, measurement, outliers=['/Users/shanestevenson/NREIP/ORFAD/params/outliers_rel_humid_xnode_01_01_ynode_05_01 1.csv',
-    #                                                          '/Users/shanestevenson/NREIP/ORFAD/params/outliers_rel_humid_xnode_01_02_ynode_05_02 1.csv',])
+    C.chart_SE_matplotlib(date_range, measurement, outliers=[])
+
